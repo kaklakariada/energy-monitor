@@ -49,16 +49,27 @@ class ShellyMultiplexer:
             CsvDownloadTask(device, target_dir / device.name / f"{device.name}_{file_name_timestamp}.csv")
             for device in self.devices
         ]
+        results: list[CsvDownloadResult] = []
+        errors: list[str] = []
         with futures.ThreadPoolExecutor(max_workers=4) as executor:
-            result = list(executor.map(_download_one, tasks))
-        for status in result:
+            future_tasks = {executor.submit(_download_one, task): task for task in tasks}
+            for future, task in future_tasks.items():
+                try:
+                    results.append(future.result())
+                except Exception as e:  # pylint: disable=broad-exception-caught
+                    logger.error(f"Download from {task.device.name} failed: {e!r}")
+                    errors.append(f"{task.device.name}: {e!r}")
+        for status in results:
             logger.info(f"Downloaded {status.size} bytes from {status.device_name} to {status.target_file}")
-        _create_backup_file(
-            target_file=target_dir / f"backup_{file_name_timestamp}.tar.bz2",
-            archive_dir=Path(f"backup_{file_name_timestamp}"),
-            directories=[task.target_file.parent for task in tasks],
-        )
-        return result
+        if results:
+            _create_backup_file(
+                target_file=target_dir / f"backup_{file_name_timestamp}.tar.bz2",
+                archive_dir=Path(f"backup_{file_name_timestamp}"),
+                directories=[result.target_file.parent for result in results],
+            )
+        if errors:
+            raise RuntimeError(f"Download failed for {len(errors)} device(s): {'; '.join(errors)}")
+        return results
 
     def subscribe(self, callback: NotificationCallback) -> "MultiNotificationSubscription":
         subscription = MultiNotificationSubscription(self, callback)

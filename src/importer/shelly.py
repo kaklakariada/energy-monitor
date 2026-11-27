@@ -3,9 +3,10 @@ import datetime
 import json
 import logging
 import threading
+import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Generator, NamedTuple, Optional
+from typing import Any, BinaryIO, Callable, Generator, Iterable, NamedTuple, Optional
 
 import requests
 import tqdm
@@ -29,12 +30,45 @@ from importer.model import (
 
 logger = MAIN_LOGGER.getChild("shelly")
 
+# The device resets the connection after ~60s. At ~22 KiB/s a 12h window takes ~11s.
+CSV_CHUNK_SIZE = datetime.timedelta(hours=12)
+CSV_CHUNK_ATTEMPTS = 3
+RECORD_INTERVAL_SECONDS = 60
+CSV_RETRY_DELAY_SECONDS = 2
+# Maximum age of data stored on the device
+MAX_DATA_AGE = datetime.timedelta(days=60, hours=12)
+
 
 class RpcError(Exception):
     pass
 
 
 NotificationCallback = Callable[["Shelly", NotifyStatusEvent], None]
+
+
+class MissingRange(NamedTuple):
+    """Missing minute records: first and last missing timestamp (Unix seconds, inclusive) and the number of records."""
+
+    first: int
+    last: int
+    record_count: int
+
+    def __str__(self) -> str:
+        first = datetime.datetime.fromtimestamp(self.first, tz=datetime.timezone.utc).isoformat()
+        last = datetime.datetime.fromtimestamp(self.last, tz=datetime.timezone.utc).isoformat()
+        return f"{first} - {last} ({self.record_count} records)"
+
+
+class MissingDataError(Exception):
+    """Downloaded CSV data does not contain a record for every minute."""
+
+    def __init__(self, device_name: str, gaps: list[MissingRange]) -> None:
+        total = sum(gap.record_count for gap in gaps)
+        shown = "; ".join(str(gap) for gap in gaps[:5])
+        more = f"; ... and {len(gaps) - 5} more gaps" if len(gaps) > 5 else ""
+        super().__init__(f"{device_name}: {total} missing minute records in {len(gaps)} gaps: {shown}{more}")
+        self.device_name = device_name
+        self.gaps = gaps
 
 
 class CsvDownloadResult(NamedTuple):
@@ -120,24 +154,56 @@ class Shelly:
         timestamp: Optional[datetime.datetime],
         end_timestamp: Optional[datetime.datetime] = None,
     ) -> CsvDownloadResult:
-        response = self._get_data_response(timestamp=timestamp, end_timestamp=end_timestamp)
-        logger.debug(f"Writing CSV data to {target_file}...")
+        """Download CSV data in chunks and write it to `target_file`.
+
+        The device closes the connection after about 60 seconds, so a single request for a large time range fails.
+        The range is therefore split into windows of `CSV_CHUNK_SIZE`, each downloaded with retries.
+        The data is written to a temporary `.part` file which is renamed after a successful download.
+        """
+        end_timestamp = end_timestamp or datetime.datetime.now(tz=datetime.timezone.utc)
+        timestamp = timestamp or (end_timestamp - MAX_DATA_AGE)
         _create_dir(target_file.parent)
-        size = 0
-        start_timestamp = datetime.datetime.now(tz=datetime.timezone.utc)
-        progress_bar = tqdm.tqdm(
-            total=_estimated_total_size(timestamp, end_timestamp), unit="iB", unit_scale=True, desc=target_file.name
-        )
-        with open(target_file, "wb") as file:
-            for chunk in response.iter_content(chunk_size=8192):
-                if chunk:  # filter out keep-alive new chunks
-                    byte_count = file.write(chunk)
-                    progress_bar.update(byte_count)
-                    size += byte_count
-        progress_bar.close()
-        duration = datetime.datetime.now(tz=datetime.timezone.utc) - start_timestamp
-        logger.debug(f"Wrote {size} bytes of CSV data to {target_file} in {duration}")
-        return CsvDownloadResult(target_file=target_file, size=size, duration=duration, device_name=self.name)
+        start_time = datetime.datetime.now(tz=datetime.timezone.utc)
+        part_file = target_file.with_name(target_file.name + ".part")
+        logger.debug(f"Writing CSV data to {part_file}...")
+        try:
+            writer = self._download_windows(part_file, _split_range(timestamp, end_timestamp, CSV_CHUNK_SIZE))
+            if writer.gaps:
+                raise MissingDataError(self.name, writer.gaps)
+            part_file.replace(target_file)
+        except BaseException:
+            logger.error(f"Download to {target_file} failed, keeping partial data in {part_file}")
+            raise
+        duration = datetime.datetime.now(tz=datetime.timezone.utc) - start_time
+        logger.debug(f"Wrote {writer.size} bytes of CSV data to {target_file} in {duration}")
+        return CsvDownloadResult(target_file=target_file, size=writer.size, duration=duration, device_name=self.name)
+
+    def _download_windows(
+        self, file_path: Path, windows: Iterable[tuple[datetime.datetime, datetime.datetime]]
+    ) -> "_CsvChunkWriter":
+        """Download each time window and append it to `file_path`, showing progress per window."""
+        windows = list(windows)
+        with open(file_path, "wb") as file, tqdm.tqdm(total=len(windows), unit="part", desc=file_path.stem) as progress:
+            writer = _CsvChunkWriter(file)
+            for window_start, window_end in windows:
+                writer.add_chunk(self._download_chunk_with_retry(window_start, window_end))
+                progress.update(1)
+        return writer
+
+    def _download_chunk_with_retry(self, start: datetime.datetime, end: datetime.datetime) -> list[bytes]:
+        for attempt in range(1, CSV_CHUNK_ATTEMPTS + 1):
+            try:
+                with self._get_data_response(start, end) as response:
+                    lines: list[bytes] = response.content.splitlines()
+                    return lines
+            except requests.RequestException as e:
+                if attempt == CSV_CHUNK_ATTEMPTS:
+                    raise
+                logger.warning(
+                    f"{self.name}: chunk {start} - {end} failed (attempt {attempt}/{CSV_CHUNK_ATTEMPTS}): {e}"
+                )
+                time.sleep(CSV_RETRY_DELAY_SECONDS * attempt)
+        raise AssertionError("unreachable")
 
     def _get_data_response(self, timestamp: Optional[datetime.datetime], end_timestamp: Optional[datetime.datetime]):
         url = f"http://{self.ip}/emdata/0/data.csv?add_keys=true"
@@ -145,7 +211,7 @@ class Shelly:
             url += f"&ts={timestamp.timestamp()}"
         if end_timestamp:
             url += f"&end_ts={end_timestamp.timestamp()}"
-        response = requests.get(url, stream=True, timeout=3)
+        response = requests.get(url, stream=True, timeout=(3, 30))
         response.raise_for_status()
         return response
 
@@ -253,19 +319,65 @@ class NotificationSubscription:
         self.join_thread()
 
 
+def _split_range(
+    start: datetime.datetime, end: datetime.datetime, step: datetime.timedelta
+) -> Generator[tuple[datetime.datetime, datetime.datetime], None, None]:
+    current = start
+    while current < end:
+        window_end = min(current + step, end)
+        yield current, window_end
+        current = window_end
+
+
+class _CsvChunkWriter:
+    """Merges downloaded CSV chunks into one file and records missing minute records.
+
+    The header is written once, rows at chunk boundaries that were already written are skipped.
+    """
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+        self._last_timestamp: Optional[int] = None
+        self._header_written = False
+        self._timestamp_index = 0
+        self.size = 0
+        self.gaps: list[MissingRange] = []
+
+    def add_chunk(self, lines: list[bytes]) -> None:
+        if not lines:
+            return
+        header, rows = lines[0], lines[1:]
+        if not self._header_written:
+            self._header_written = True
+            self._timestamp_index = header.decode().split(",").index("timestamp")
+            self._write(header)
+        for row in rows:
+            self._add_row(row)
+
+    def _add_row(self, row: bytes) -> None:
+        row_timestamp = int(row.split(b",")[self._timestamp_index])
+        if self._last_timestamp is not None:
+            if row_timestamp <= self._last_timestamp:
+                return  # overlap between two chunks
+            gap = _find_gap(self._last_timestamp, row_timestamp)
+            if gap is not None:
+                self.gaps.append(gap)
+        self._last_timestamp = row_timestamp
+        self._write(row)
+
+    def _write(self, line: bytes) -> None:
+        self.size += self._file.write(line + b"\n")
+
+
+def _find_gap(previous: int, current: int) -> Optional[MissingRange]:
+    """Return the missing minute records between two consecutive timestamps, or None if there are none."""
+    if current - previous <= RECORD_INTERVAL_SECONDS:
+        return None
+    first = previous + RECORD_INTERVAL_SECONDS
+    last = current - RECORD_INTERVAL_SECONDS
+    return MissingRange(first=first, last=last, record_count=(last - first) // RECORD_INTERVAL_SECONDS + 1)
+
+
 def _create_dir(path: Path) -> None:
     if not path.exists():
         path.mkdir(parents=True)
-
-
-def _estimated_total_size(
-    timestamp: Optional[datetime.datetime],
-    end_timestamp: Optional[datetime.datetime] = None,
-) -> Optional[float]:
-    if timestamp is None:
-        return None
-    header_size = 866
-    bytes_per_record = 334
-    end_timestamp = end_timestamp or datetime.datetime.now(tz=datetime.timezone.utc)
-    delta_minutes = (end_timestamp - timestamp).total_seconds() / 60
-    return header_size + (delta_minutes * bytes_per_record)

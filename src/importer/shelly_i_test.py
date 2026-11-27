@@ -94,6 +94,24 @@ def test_download_csv_data(shelly: Shelly, tmp_path: Path):
 EVENT_TIMEOUT = datetime.timedelta(seconds=30)
 
 
+def test_download_csv_data_multiple_chunks(shelly: Shelly, tmp_path: Path):
+    """Two days of data are downloaded in multiple 12h chunks and merged without duplicates or gaps."""
+    days = 2
+    now = datetime.datetime.now(tz=UTC)
+    target_file = tmp_path / "test.csv"
+    shelly.download_csv_data(timestamp=now - datetime.timedelta(days=days), target_file=target_file)
+
+    lines = target_file.read_text().splitlines()
+    header, rows = lines[0], lines[1:]
+    assert header.count("timestamp") == 1
+    assert not any(line.startswith("timestamp") for line in rows)
+    timestamp_index = header.split(",").index("timestamp")
+    timestamps = [int(row.split(",")[timestamp_index]) for row in rows]
+    assert all(b - a == 60 for a, b in zip(timestamps, timestamps[1:]))
+    expected_rows = days * 24 * 60
+    assert math.isclose(len(timestamps), expected_rows, abs_tol=60)
+
+
 def test_subscription(shelly: Shelly):
     event: Optional[NotifyStatusEvent] = None
     device: Optional[Shelly] = None
