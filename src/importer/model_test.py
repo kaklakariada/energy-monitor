@@ -117,3 +117,54 @@ def test_parse_csv_row():
     assert row.phases[2].phase_name == Phase.C
     assert math.isclose(row.phases[0].avg_current, 0.079)
     assert math.isclose(row.n_avg_current, 0.0)
+
+
+def test_parse_device_info_with_enhanced_security():
+    data = {
+        "name": "n",
+        "id": "shellypro3em-123",
+        "mac": "AA:BB:CC:DD:EE:FF",
+        "slot": 1,
+        "key": "",
+        "batch": "",
+        "fw_sbits": "",
+        "model": "SPEM-003CEBEU",
+        "gen": 2,
+        "fw_id": "",
+        "ver": "2.1.1",
+        "app": "Pro3EM",
+        "auth_en": False,
+        "auth_domain": None,
+        "profile": "triphase",
+        "enhanced_security": True,
+    }
+    device_info = DeviceInfo.from_dict(data)
+    assert device_info.id == "shellypro3em-123"
+    assert device_info.enhanced_security is True
+
+
+def test_parse_system_status_with_alt():
+    data = {
+        "mac": "AA:BB:CC:DD:EE:FF",
+        "restart_required": False,
+        "time": "12:00",
+        "unixtime": 1716560784,
+        "uptime": 100,
+        "ram_size": 1000,
+        "ram_free": 500,
+        "fs_size": 1000,
+        "fs_free": 500,
+        "cfg_rev": 1,
+        "kvs_rev": 1,
+        "schedule_rev": 1,
+        "webhook_rev": 1,
+        "available_updates": {},
+        "reset_reason": 0,
+        "last_sync_ts": 0,
+        "ram_min_free": 100,
+        "btrelay_rev": 0,
+        "alt": {"Pro3EMProAddon": {"name": "Shelly Pro 3 EM"}},
+    }
+    system_status = SystemStatus.from_dict(data)
+    assert system_status.unixtime == 1716560784
+    assert system_status.alt == {"Pro3EMProAddon": {"name": "Shelly Pro 3 EM"}}

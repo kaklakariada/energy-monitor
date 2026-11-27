@@ -199,6 +199,7 @@ class DeviceInfo(NamedTuple):
     auth_domain: Optional[str]
     profile: str
     provision: Optional[str] = None
+    enhanced_security: Optional[bool] = None
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> "DeviceInfo":
@@ -417,6 +418,7 @@ class SystemStatus(NamedTuple):
     ram_min_free: int
     btrelay_rev: int
     utc_offset: Optional[int] = None
+    alt: Optional[dict[str, Any]] = None
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> "SystemStatus":
