@@ -59,23 +59,12 @@ class MissingRange(NamedTuple):
         return f"{first} - {last} ({self.record_count} records)"
 
 
-class MissingDataError(Exception):
-    """Downloaded CSV data does not contain a record for every minute."""
-
-    def __init__(self, device_name: str, gaps: list[MissingRange]) -> None:
-        total = sum(gap.record_count for gap in gaps)
-        shown = "; ".join(str(gap) for gap in gaps[:5])
-        more = f"; ... and {len(gaps) - 5} more gaps" if len(gaps) > 5 else ""
-        super().__init__(f"{device_name}: {total} missing minute records in {len(gaps)} gaps: {shown}{more}")
-        self.device_name = device_name
-        self.gaps = gaps
-
-
 class CsvDownloadResult(NamedTuple):
     device_name: str
     target_file: Path
     size: int
     duration: datetime.timedelta
+    missing_ranges: list[MissingRange]
 
 
 class Shelly:
@@ -168,15 +157,28 @@ class Shelly:
         logger.debug(f"Writing CSV data to {part_file}...")
         try:
             writer = self._download_windows(part_file, _split_range(timestamp, end_timestamp, CSV_CHUNK_SIZE))
-            if writer.gaps:
-                raise MissingDataError(self.name, writer.gaps)
             part_file.replace(target_file)
         except BaseException:
             logger.error(f"Download to {target_file} failed, keeping partial data in {part_file}")
             raise
         duration = datetime.datetime.now(tz=datetime.timezone.utc) - start_time
         logger.debug(f"Wrote {writer.size} bytes of CSV data to {target_file} in {duration}")
-        return CsvDownloadResult(target_file=target_file, size=writer.size, duration=duration, device_name=self.name)
+        self._warn_missing_records(writer.gaps)
+        return CsvDownloadResult(
+            target_file=target_file,
+            size=writer.size,
+            duration=duration,
+            device_name=self.name,
+            missing_ranges=writer.gaps,
+        )
+
+    def _warn_missing_records(self, gaps: list[MissingRange]) -> None:
+        if not gaps:
+            return
+        total = sum(gap.record_count for gap in gaps)
+        logger.warning(f"{self.name}: device data is missing {total} minute records in {len(gaps)} gaps")
+        for gap in gaps:
+            logger.warning(f"{self.name}: missing records {gap}")
 
     def _download_windows(
         self, file_path: Path, windows: Iterable[tuple[datetime.datetime, datetime.datetime]]

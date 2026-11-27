@@ -5,7 +5,7 @@ import pytest
 import requests
 
 from importer.config_model import DeviceConfig
-from importer.shelly import MissingDataError, MissingRange, Shelly, _find_gap, _split_range
+from importer.shelly import MissingRange, Shelly, _find_gap, _split_range
 
 
 def _dt(hours: int) -> datetime.datetime:
@@ -96,19 +96,21 @@ def test_find_gap():
     assert _find_gap(1000, 1240) == MissingRange(first=1060, last=1180, record_count=3)
 
 
-def test_download_csv_data_detects_missing_minute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_download_csv_data_reports_missing_minute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog):
     shelly = _shelly()
     monkeypatch.setattr(
         shelly, "_get_data_response", lambda _s, _e: _FakeResponse(b"timestamp,x\n60,a\n120,b\n240,c\n")
     )
     target = tmp_path / "out.csv"
-    with pytest.raises(MissingDataError, match="1 missing minute records in 1 gaps"):
-        shelly.download_csv_data(target, timestamp=_dt(0), end_timestamp=_dt(1))
-    assert not target.exists()
-    assert target.with_name("out.csv.part").exists()
+    with caplog.at_level("WARNING"):
+        result = shelly.download_csv_data(target, timestamp=_dt(0), end_timestamp=_dt(1))
+    assert target.read_text() == "timestamp,x\n60,a\n120,b\n240,c\n"
+    assert not target.with_name("out.csv.part").exists()
+    assert result.missing_ranges == [MissingRange(first=180, last=180, record_count=1)]
+    assert "missing 1 minute records in 1 gaps" in caplog.text
 
 
-def test_download_csv_data_detects_missing_minute_across_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_download_csv_data_reports_missing_minute_across_chunks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("importer.shelly.CSV_CHUNK_SIZE", datetime.timedelta(hours=1))
     chunks = [b"timestamp,x\n60,a\n120,b\n", b"timestamp,x\n240,c\n"]
     shelly = _shelly()
@@ -119,8 +121,8 @@ def test_download_csv_data_detects_missing_minute_across_chunks(tmp_path: Path, 
         return _FakeResponse(chunks[len(calls) - 1])
 
     monkeypatch.setattr(shelly, "_get_data_response", fake_response)
-    with pytest.raises(MissingDataError):
-        shelly.download_csv_data(tmp_path / "out.csv", timestamp=_dt(0), end_timestamp=_dt(2))
+    result = shelly.download_csv_data(tmp_path / "out.csv", timestamp=_dt(0), end_timestamp=_dt(2))
+    assert result.missing_ranges == [MissingRange(first=180, last=180, record_count=1)]
 
 
 def test_download_csv_data_header_only_chunk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
