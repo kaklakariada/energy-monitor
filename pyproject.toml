@@ -1,47 +1,50 @@
-[tool.poetry]
+[project]
 name = "energy-monitor"
 version = "0.1.0"
 description = "Analyze data from Shelly 3EM"
-authors = ["kaklakariada <kaklakariada@users.noreply.github.com>"]
-license = "GPL"
+authors = [{ name = "kaklakariada", email = "kaklakariada@users.noreply.github.com" }]
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 readme = "README.md"
+requires-python = ">=3.14,<4.0"
+dependencies = [
+    "typer>=0.29.3,<0.30.0",
+    "influxdb-client>=1.50.0,<2.0.0",
+    "requests>=2.34.2,<3.0.0",
+    "websockets>=17.4,<18.0",
+    "pytz>=2026.6,<2027.0",
+    "tqdm>=4.70.1,<5.0.0",
+    "polars[plot]>=2.2.0,<3.0.0",
+]
+
+[project.scripts]
+main = "importer.main:main"
+
+[tool.poetry]
 packages = [{ include = "importer", from = "src" }]
 
-[tool.poetry.dependencies]
-python = "^3.14"
-typer = "^0.29.3"
-influxdb-client = "^1.50.0"
-requests = "^2.34.2"
-websockets = "^17.4"
-pytz = "^2026.6"
-tqdm = "^4.70.1"
-polars = { extras = ["plot"], version = "^2.2.0" }
-
-
-[tool.poetry.group.dev.dependencies]
-types-requests = "^2.33.0.20261006"
-types-tqdm = "^4.70.0.20260906"
-types-pytz = "^2026.6.0.20261202"
-types-influxdb-client = "^1.45.0.20241221"
-mypy = "^2.4.1"
-black = { version = "^26.10.1", extras = ["jupyter"] }
-nox = "^2026.10.20"
-isort = "^9.0.2"
-pytest = "^9.2.0"
-pylint = "^4.1.5"
-testcontainers = "^4.15.0"
-jupyterlab = "^4.6.7"
-pyarrow = "^26.0.1"                                   # data analysis
-jedi-language-server = "^0.47.0"                      # for jupyter
-pip = "^26.3"
-
+[dependency-groups]
+dev = [
+    "types-requests>=2.33.0.20261006,<2.34.0",
+    "types-tqdm>=4.70.0.20260906,<4.71.0",
+    "types-pytz>=2026.6.0.20261202,<2026.7.0",
+    "types-influxdb-client>=1.45.0.20241221,<1.46.0",
+    "mypy>=2.4.1,<3.0.0",
+    "black[jupyter]>=26.10.1,<27.0.0",
+    "nox>=2026.10.20,<2027.0.0",
+    "isort>=9.0.2,<10.0.0",
+    "pytest>=9.2.0,<10.0.0",
+    "pylint>=4.1.5,<5.0.0",
+    "testcontainers>=4.15.0,<5.0.0",
+    "jupyterlab>=4.6.7,<5.0.0",
+    "pyarrow>=26.0.1,<27.0.0",              # data analysis
+    "jedi-language-server>=0.47.0,<0.48.0", # for jupyter
+    "pip>=26.3,<27.0",
+]
 
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
-
-[tool.poetry.scripts]
-main = "importer.main:main"
 
 [tool.black]
 line-length = 120
