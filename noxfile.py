@@ -10,6 +10,11 @@ class Mode(Enum):
     Check = auto()
 
 
+def _check_project_config(session: Session) -> None:
+    """Fails on warnings (e.g. deprecated settings) in pyproject.toml and if poetry.lock is outdated"""
+    session.run("poetry", "check", "--strict")
+
+
 def _type_check(session: Session) -> None:
     session.run("mypy", ".")
 
@@ -36,6 +41,7 @@ def fix(session: Session) -> None:
 @nox.session(name="check", python=False)
 def check(session: nox.Session) -> None:
     """Runs all available checks on the project"""
+    _check_project_config(session)
     _type_check(session)
     _lint(session)
     _code_format(session, Mode.Check)
