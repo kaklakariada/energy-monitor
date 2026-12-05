@@ -30,7 +30,7 @@ class CsvRowPointConverter:
     def _create_phase_point(self, device: str, row: CsvRow, phase: PhaseData) -> Point:
         point = self._point(device, phase.phase_name.value, row.timestamp)
         for field in phase._fields:
-            if field not in ("phase_name"):
+            if field != "phase_name":
                 point.field(field, getattr(phase, field))
         return point
 

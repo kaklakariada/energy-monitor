@@ -87,7 +87,7 @@ def live():
             def callback(_device: Shelly, data: NotifyStatusEvent):
                 logger.debug(
                     f"Received from {_device.name}, act. power: {data.status.total_act_power}W, "
-                    + "current: {data.status.total_current}A"
+                    f"current: {data.status.total_current}A"
                 )
                 writer.insert_status_event(_device.name, data)
 
